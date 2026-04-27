@@ -1,0 +1,76 @@
+Content Broadcasting System - Architecture Notes
+
+1) Authentication and RBAC flow
+- The system uses JWT access tokens issued from /api/auth/login.
+- Passwords are never stored in plain text; bcrypt hashing is used.
+- The auth middleware verifies token signature and expiration on every private route.
+- Role-based authorization middleware enforces strict separation:
+  - principal: approval + global content visibility
+  - teacher: upload + own content tracking
+- Public broadcasting endpoints do not require authentication.
+
+2) Subject-based design
+- Content carries a normalized subject value (lowercase string).
+- content_slots stores one row per subject.
+- content_schedules links content to its subject slot and defines:
+  - rotation_order
+  - duration in minutes
+- Rotation is calculated independently per teacher content set and optionally filtered by subject.
+
+3) Upload handling
+- Upload strategy supports pluggable storage driver:
+  - local: Multer disk storage under /uploads
+  - s3: Multer-S3 to AWS S3 bucket
+- Accepted formats: image/jpeg, image/png, image/gif.
+- Max file size: 10 MB.
+- Upload API validates title + subject + file + start/end schedule window.
+
+4) Approval workflow
+- Teacher upload inserts content with pending status.
+- Principal can approve or reject through approval routes.
+- Rejection requires a reason.
+- Only approved records are considered by live broadcast logic.
+- Rejection reason is persisted for teacher visibility.
+
+5) Scheduling and rotation logic (core)
+- Eligible content must satisfy all:
+  - status = approved
+  - belongs to requested teacher
+  - now between start_time and end_time
+  - has schedule duration > 0
+- Active content is selected by cyclic timeline math:
+  - sum all eligible durations => totalDuration
+  - current minute modulo totalDuration => cursor
+  - walk items in rotation_order and select first whose cumulative duration exceeds cursor
+- This continuously loops and avoids cron jobs.
+- If nothing eligible, API returns "No content available".
+
+6) Database design decisions
+- users table: identity + role.
+- contents table: metadata, lifecycle status, approval metadata, schedule window.
+- content_slots table: one subject namespace.
+- content_schedules table: binds each content to slot and duration/order.
+- Sequelize associations keep query logic expressive.
+
+7) Folder structure
+- config: env config
+- models: Sequelize models + relations
+- middlewares: auth and upload filters
+- controllers: request handlers
+- services: pure business logic (scheduler)
+- routes: HTTP contract
+- utils: shared response helpers
+
+8) Middleware strategy
+- Security middleware: helmet + cors.
+- Logging middleware: morgan.
+- Body parsing: express json/urlencoded.
+- Auth/RBAC middleware for private APIs.
+- Global error middleware maps multer and generic errors to safe API responses.
+
+9) Scalability approach
+- Scheduling logic is stateless and deterministic, easy to scale horizontally.
+- /api/content/live uses Redis cache (short TTL), reducing repetitive DB reads.
+- Public endpoint is protected with rate limiting to reduce abuse.
+- Broadcast view events are persisted for analytics and can be streamed to queues later.
+- List APIs support pagination + filtering to control payload size at scale.
